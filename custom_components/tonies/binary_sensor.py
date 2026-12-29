@@ -50,13 +50,12 @@ def find_tracker_entity(hass: HomeAssistant, entry: ToniesConfigEntry, box_id: s
     if not mac:
         return None
     dev_reg = dr.async_get(hass)
-    device = dev_reg.async_get_device(connections={(dr.CONNECTION_NETWORK_MAC, format_mac(mac))})
-    if device is None:
-        return None
     ent_reg = er.async_get(hass)
-    for ent in er.async_entries_for_device(ent_reg, device.id, include_disabled_entities=False):
-        if ent.domain == "device_tracker":
-            return ent.entity_id
+    # Several config entries (router, this integration, ...) can each own a device with this MAC.
+    for device in dev_reg.async_get_devices(connections={(dr.CONNECTION_NETWORK_MAC, format_mac(mac))}):
+        for ent in er.async_entries_for_device(ent_reg, device.id, include_disabled_entities=False):
+            if ent.domain == "device_tracker":
+                return ent.entity_id
     return None
 
 
