@@ -211,3 +211,25 @@ async def test_schedule(hass: HomeAssistant, freezer) -> None:
 
         # storage persisted
         assert hass.states.get(f"switch.{prefix}_volume_schedule").attributes["day_volume"] == 75
+
+
+async def test_no_deprecated_registry_calls(hass: HomeAssistant, caplog) -> None:
+    """Creative tonies hang below their household and no deprecated registry API is used."""
+    from homeassistant.helpers import device_registry as dr
+
+    entry = MockConfigEntry(domain=DOMAIN, data={"username": "u", "password": "p"}, unique_id="uid7")
+    entry.add_to_hass(hass)
+    with patch("custom_components.tonies.ToniesClient") as cls:
+        client = cls.return_value
+        client.async_login = AsyncMock()
+        client.async_get_all_tonieboxes = AsyncMock(return_value={BOX["id"]: dict(BOX)})
+        client.async_get_tonies = AsyncMock(return_value=TONIES)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    reg = dr.async_get(hass)
+    household = reg.async_get_device_by_identifier((DOMAIN, "household_H1"), entry.entry_id)
+    tonie = reg.async_get_device_by_identifier((DOMAIN, "creative_C1"), entry.entry_id)
+    assert household is not None and tonie is not None
+    assert tonie.via_device_id == household.id
+    assert "deprecated" not in caplog.text

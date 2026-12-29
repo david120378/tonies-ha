@@ -8,6 +8,7 @@ from typing import Any
 from homeassistant.components.sensor import SensorEntity, SensorEntityDescription, SensorStateClass
 from homeassistant.const import EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -51,12 +52,19 @@ async def async_setup_entry(
     entities: list[SensorEntity] = [
         ToniesBoxSensor(coordinator, box_id, desc) for box_id in coordinator.data.boxes for desc in BOX_SENSORS
     ]
+    # Creative tonies link to their household device by id, so register those devices first.
+    dev_reg = dr.async_get(hass)
+    household_device_ids: dict[str, str] = {}
     for hid in coordinator.data.households:
+        household_device_ids[hid] = dev_reg.async_get_or_create(
+            config_entry_id=entry.entry_id, **household_device_info(coordinator, hid)
+        ).id
         entities.append(ToniesContentToniesSensor(coordinator, hid))
         entities.append(ToniesCreativeToniesCountSensor(coordinator, hid))
-    for tonie_id in coordinator.data.creative_tonies:
-        entities.append(CreativeTonieRemainingSensor(coordinator, tonie_id))
-        entities.append(CreativeTonieUsedSensor(coordinator, tonie_id))
+    for tonie_id, tonie in coordinator.data.creative_tonies.items():
+        via_device_id = household_device_ids.get(tonie["householdId"])
+        entities.append(CreativeTonieRemainingSensor(coordinator, tonie_id, via_device_id))
+        entities.append(CreativeTonieUsedSensor(coordinator, tonie_id, via_device_id))
     async_add_entities(entities)
 
 
@@ -75,6 +83,17 @@ class ToniesBoxSensor(ToniesBoxEntity, SensorEntity):
 
 
 # ---------------------------------------------------------------- households
+def household_device_info(coordinator: ToniesCoordinator, household_id: str) -> dict[str, Any]:
+    """Return the device fields of a household."""
+    name = coordinator.data.households[household_id].get("name") or "Haushalt"
+    return {
+        "identifiers": {(DOMAIN, f"household_{household_id}")},
+        "name": f"tonies {name}",
+        "manufacturer": "tonies GmbH",
+        "model": "Haushalt",
+    }
+
+
 class ToniesHouseholdEntity(CoordinatorEntity[ToniesCoordinator]):
     """Entity bound to a household (one device per household)."""
 
@@ -85,14 +104,7 @@ class ToniesHouseholdEntity(CoordinatorEntity[ToniesCoordinator]):
         self.household_id = household_id
         self._attr_unique_id = f"household_{household_id}_{key}"
         self._attr_translation_key = key
-        name = coordinator.data.households[household_id].get("name") or "Haushalt"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"household_{household_id}")},
-            name=f"tonies {name}",
-            manufacturer="tonies GmbH",
-            model="Haushalt",
-            entry_type=None,
-        )
+        self._attr_device_info = DeviceInfo(**household_device_info(coordinator, household_id))
 
     def _tonies(self, source: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         return [t for t in source.values() if t.get("householdId") == self.household_id]
@@ -155,7 +167,9 @@ class CreativeTonieEntity(CoordinatorEntity[ToniesCoordinator]):
 
     _attr_has_entity_name = True
 
-    def __init__(self, coordinator: ToniesCoordinator, tonie_id: str, key: str) -> None:
+    def __init__(
+        self, coordinator: ToniesCoordinator, tonie_id: str, key: str, via_device_id: str | None
+    ) -> None:
         super().__init__(coordinator)
         self.tonie_id = tonie_id
         self._attr_unique_id = f"creative_{tonie_id}_{key}"
@@ -167,7 +181,7 @@ class CreativeTonieEntity(CoordinatorEntity[ToniesCoordinator]):
             manufacturer="tonies GmbH",
             model="Kreativ-Tonie",
             serial_number=tonie_id,
-            via_device=(DOMAIN, f"household_{tonie['householdId']}"),
+            **({"via_device_id": via_device_id} if via_device_id else {}),
         )
 
     @property
@@ -189,8 +203,8 @@ class CreativeTonieRemainingSensor(CreativeTonieEntity, SensorEntity):
     _attr_suggested_display_precision = 0
     _attr_state_class = SensorStateClass.MEASUREMENT
 
-    def __init__(self, coordinator: ToniesCoordinator, tonie_id: str) -> None:
-        super().__init__(coordinator, tonie_id, "remaining")
+    def __init__(self, coordinator: ToniesCoordinator, tonie_id: str, via_device_id: str | None) -> None:
+        super().__init__(coordinator, tonie_id, "remaining", via_device_id)
 
     @property
     def native_value(self) -> float | None:
@@ -209,8 +223,8 @@ class CreativeTonieUsedSensor(CreativeTonieEntity, SensorEntity):
     _attr_suggested_display_precision = 0
     _attr_state_class = SensorStateClass.MEASUREMENT
 
-    def __init__(self, coordinator: ToniesCoordinator, tonie_id: str) -> None:
-        super().__init__(coordinator, tonie_id, "used")
+    def __init__(self, coordinator: ToniesCoordinator, tonie_id: str, via_device_id: str | None) -> None:
+        super().__init__(coordinator, tonie_id, "used", via_device_id)
 
     @property
     def native_value(self) -> float | None:
